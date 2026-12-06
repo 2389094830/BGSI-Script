@@ -1,0 +1,545 @@
+-- ==========================================
+-- COMBINED CONFIGURATION
+-- ==========================================
+-- Give Gifts Settings (Side feature)
+getgenv().GIVE_GIFTS_ENABLED = true -- Set to false when the house event is gone
+getgenv().CLAIM_DELAY = 0.4 -- Delay after teleporting before spamming
+getgenv().SPAM_COUNT = 25    -- Number of times to fire the remote per house
+getgenv().SPAM_DELAY = 0.05 -- Delay between each remote fire
+getgenv().SHRINES_ENABLED = true
+getgenv().GUILDCLAIM_ENABLED = true
+getgenv().MASTERY_ENABLED = true
+getgenv().XMASSHOP_ENABLED = true
+getgenv().WEBHOOK_ENABLED = true
+getgenv().WEBHOOK_URL = "https://discord.com/api/webhooks/1579242302302453891/QVH1cAaamIEGaFLxay6Z7pw5jfYfuKOiNdpc6WunM2L1kTYL_I5sWQqNGa5IgR2xpa-q"
+
+-- Auto Hatch Settings (Always active base behavior)
+getgenv().HATCH_EGG_NAME = "Santa Egg" -- Can be an egg name or "BOUNTY"
+getgenv().AUTO_HATCH_ENABLED = true
+getgenv().SKIP_ANIMATION = true
+getgenv().AUTO_TELEPORT = true -- Teleport to the egg position
+
+-- ==========================================
+-- SERVICES & REMOTE
+-- ==========================================
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local isDoingPriorityTask = false
+local LocalPlayer = Players.LocalPlayer
+
+local remoteSuccess, Remote = pcall(function()
+    return require(ReplicatedStorage.Shared.Framework.Network.Remote)
+end)
+
+if not remoteSuccess or not Remote then
+    warn("[Script] Failed to load Remote module.")
+    return
+end
+
+-- ==========================================
+-- BOUNTY & EGG DETECTION LOGIC
+-- ==========================================
+local function getTargetEggName()
+    local target = getgenv().HATCH_EGG_NAME
+    if type(target) == "string" and target:upper() == "BOUNTY" then
+        local success, SecretBountyUtil = pcall(function()
+            return require(ReplicatedStorage.Shared.Utils.Stats.SecretBountyUtil)
+        end)
+        
+        if success and SecretBountyUtil and type(SecretBountyUtil.Get) == "function" then
+            local bountyInfo = SecretBountyUtil.Get()
+            if bountyInfo and bountyInfo.Egg then
+                print("[AutoHatch] Bounty resolved! Active egg:", bountyInfo.Egg)
+                return bountyInfo.Egg
+            end
+        end
+        warn("[AutoHatch] Failed to resolve bounty egg automatically, falling back to 'Basic Egg'.")
+        return "Basic Egg"
+    end
+    return target
+end
+
+-- ==========================================
+-- WEBHOOK CONFIGURATION & HELPER (Add to top)
+-- ==========================================
+
+
+local _webhookCooldown = {}
+
+local function sendWebhookEmbed(petName, variantName, isSecret)
+    if not getgenv().WEBHOOK_ENABLED or getgenv().WEBHOOK_URL == "" then return end
+    
+    local requestFunc = http_request or syn and syn.request or request
+    if not requestFunc then return end
+
+    local data = {
+        ["content"] = "",
+        ["embeds"] = {
+            {
+                ["title"] = "🎉 Secret Pet Hatched!",
+                ["description"] = string.format("@everyone Just hatched a **%s%s**!", variantName, petName),
+                ["color"] = 16766720, -- Gold/Yellow
+                ["footer"] = {
+                    ["text"] = "Idle Automation | " .. os.date("%Y-%m-%d %H:%M:%S")
+                }
+            }
+        }
+    }
+
+    local HttpService = game:GetService("HttpService")
+    pcall(function()
+        requestFunc({
+            Url = getgenv().WEBHOOK_URL,
+            Method = "POST",
+            Headers = {
+                ["Content-Type"] = "application/json"
+            },
+            Body = HttpService:JSONEncode(data)
+        })
+    end)
+end
+
+-- ==========================================
+-- ANIMATION & WEBHOOK HOOK
+-- ==========================================
+do
+    local ok, HM = pcall(function()
+        return require(ReplicatedStorage:WaitForChild("Client", 10)
+            :WaitForChild("Effects", 10):WaitForChild("HatchEgg", 10))
+    end)
+    
+    if ok and HM and type(HM.Play) == "function" then
+        local orig = HM.Play
+        pcall(hookfunction, HM.Play, newcclosure(function(self, data)
+            -- 1. Check for pet hatches and trigger webhook if enabled
+            if data and data.Pets and getgenv().WEBHOOK_ENABLED then
+                for _, pe in ipairs(data.Pets) do
+                    local pet = pe and pe.Pet
+                    if pet and pet.Name then
+                        -- Check PetData if it exists in your environment, or just notify on any secret/high tier
+                        local pd = rawget(getgenv(), "PetData") and PetData[pet.Name]
+                        -- If PetData isn't global, you can adjust this condition to fit your game's data structure
+                        if not pd or pd.Rarity == "Secret" then 
+                            local now = tick()
+                            if now - (_webhookCooldown[pet.Name] or 0) > 10 then
+                                _webhookCooldown[pet.Name] = now
+                                task.spawn(function()
+                                    local v = (pet.Mythic and "Mythic " or "") .. (pet.Shiny and "Shiny " or "") .. (pet.XL and "XL " or "")
+                                    sendWebhookEmbed(pet.Name, v, true)
+                                end)
+                            end
+                        end
+                    end
+                end
+            end
+            
+            -- 2. Skip animation if enabled
+            if getgenv().SKIP_ANIMATION then return end
+            
+            return orig(self, data)
+        end))
+        print("[Init] Hatch animation & webhook hook successfully loaded!")
+    end
+end
+
+-- ==========================================
+-- EGG FINDER DO NOT EDIT
+-- ==========================================
+local eggList = {}
+
+local function isChunker(obj)
+    if type(obj) ~= "table" then return false end
+
+    local mt = getmetatable(obj)
+    local index = mt and mt.__index
+
+    return type(rawget(obj, "_chunks")) == "table"
+        and type(rawget(obj, "_loaded")) == "table"
+        and rawget(obj, "_folder")
+        and rawget(obj, "_chunkSize")
+        and rawget(obj, "RenderDistance") ~= nil
+        and type(index) == "table"
+        and type(index.Update) == "function"
+        and type(index.Add) == "function"
+        and type(index.ToCoord) == "function"
+end
+
+local function isInRifts(obj)
+    local current = obj
+    while current do
+        if current.Name == "Rifts" then
+            return true
+        end
+        current = current.Parent
+    end
+    return false
+end
+
+local function hasBonusLuck(obj)
+    return obj:GetAttribute("BonusLuck") ~= nil
+end
+
+local function findChunkers()
+    local found = {}
+    for _, obj in pairs(getgc(true)) do
+        if isChunker(obj) then
+            table.insert(found, obj)
+        end
+    end
+    return found
+end
+
+local function isValidEggModel(obj)
+    if typeof(obj) ~= "Instance" then return false end
+    if not obj:IsA("Model") then return false end
+
+    local name = obj.Name
+    if name == "Egg" then return false end
+    if not name:lower():find("egg") then return false end
+
+    return true
+end
+
+local function loadEggLocationsOnce()
+    local chunkers = findChunkers()
+
+    if #chunkers == 0 then
+        warn("No chunkers found, keeping eggList empty")
+        return
+    end
+
+    local added = {}
+
+    for _, chunker in ipairs(chunkers) do
+        for _, chunkItems in pairs(chunker._chunks) do
+            for _, obj in pairs(chunkItems) do
+                if isValidEggModel(obj)
+                    and not added[obj.Name]
+                    and not isInRifts(obj)
+                    and not hasBonusLuck(obj)
+                then
+                    local pos = obj:GetPivot().Position + Vector3.new(0, 4, 0)
+
+                    eggList[obj.Name] = {
+                        X = pos.X,
+                        Y = pos.Y,
+                        Z = pos.Z
+                    }
+
+                    added[obj.Name] = true
+                    print("Saved egg:", obj.Name, pos)
+                end
+            end
+        end
+    end
+end
+
+-- Initial load
+loadEggLocationsOnce()
+
+local function teleportToEgg(eggName)
+    if not getgenv().AUTO_TELEPORT then return end
+    local char = LocalPlayer.Character
+    if not char or not char:FindFirstChild("HumanoidRootPart") then return end
+    
+    -- Try fetching from friend's eggList first
+    local eggData = eggList[eggName]
+    if eggData then
+        char.HumanoidRootPart.CFrame = CFrame.new(eggData.X, eggData.Y, eggData.Z)
+    else
+        -- Fallback: re-scan chunkers or workspace if not found yet
+        loadEggLocationsOnce()
+        eggData = eggList[eggName]
+        if eggData then
+            char.HumanoidRootPart.CFrame = CFrame.new(eggData.X, eggData.Y, eggData.Z)
+        end
+    end
+end
+
+-- ==========================================
+-- 1. STANDALONE AUTO HATCH HANDLER
+-- ==========================================
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+task.spawn(function()
+    print("[AutoHatch] Standalone hatching handler started.")
+    
+    while true do
+        -- Only run hatching/teleporting if we are NOT currently busy with a priority task
+        if not isDoingPriorityTask and getgenv().AUTO_HATCH_ENABLED then
+            local currentEgg = getTargetEggName()
+            teleportToEgg(currentEgg)
+            
+            pcall(function()
+                Remote:FireServer("HatchEgg", HATCH_EGG_NAME, 12)
+            end)
+            
+            -- Spam E and R keys
+            pcall(function()                
+                VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.R, false, game)
+                task.wait(0.01)
+                VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.R, false, game)
+            end)
+        end
+        
+        task.wait(0.25) -- Continuous spam delay for hatching and keys
+    end
+end)
+
+-- ==========================================
+-- 2. MODULAR PRIORITY TASK MANAGER
+-- ==========================================
+local function runPriorityTasks()
+    -- Priority 1: Give Gifts Sweep
+    if getgenv().GIVE_GIFTS_ENABLED then
+        print("[Priority] GiveGifts task started. Pausing hatching...")
+        isDoingPriorityTask = true
+        
+        local christmasFolder = Workspace:FindFirstChild("Christmas26")
+        local giveGiftsFolder = christmasFolder and christmasFolder:FindFirstChild("GiveGifts")
+
+        if giveGiftsFolder then
+            for i = 1, 16 do
+                if not getgenv().GIVE_GIFTS_ENABLED then break end
+
+                local houseNum = tostring(i)
+                local houseModel = giveGiftsFolder:FindFirstChild(houseNum)
+                
+                if houseModel then
+                    local activation = houseModel:FindFirstChild("Activation")
+                    local rootPart = activation and activation:FindFirstChild("Root")
+
+                    if rootPart and rootPart:IsA("BasePart") then
+                        local char = LocalPlayer.Character
+                        local root = char and char:FindFirstChild("HumanoidRootPart")
+                        
+                        if root then
+                            root.CFrame = rootPart.CFrame + Vector3.new(0, 3, 0)
+                            task.wait(getgenv().CLAIM_DELAY)
+                            
+                            for spam = 1, getgenv().SPAM_COUNT do
+                                if not getgenv().GIVE_GIFTS_ENABLED then break end
+                                
+                                pcall(function()
+                                    Remote:FireServer("GiveGifts", houseNum)
+                                end)
+                                
+                                task.wait(getgenv().SPAM_DELAY)
+                            end
+                        end
+                    end
+                end
+            end
+            print("[Priority] GiveGifts sweep complete.")
+        else
+            warn("[GiveGifts] GiveGifts folder not found in Workspace.Christmas26!")
+        end
+        
+        isDoingPriorityTask = false
+    end
+
+    -- ==========================================
+    -- FUTURE EXPANSION SLOT (E.g., Quests)
+    -- ==========================================
+    -- if getgenv().QUESTS_ENABLED then
+    --     isDoingPriorityTask = true
+    --     -- runYourQuestFunctionHere()
+    --     isDoingPriorityTask = false
+    -- end
+end
+
+-- Priority Controller Loop
+task.spawn(function()
+    print("[PriorityManager] Started.")
+    while true do
+        -- If any priority system is enabled, execute them in order of importance
+        if getgenv().GIVE_GIFTS_ENABLED --[[ or getgenv().QUESTS_ENABLED ]] then
+            runPriorityTasks()
+        end
+        
+        -- Check again after a short delay before restarting the priority cycle
+        task.wait(2)
+    end
+end)
+
+-- ==========================================
+-- 2. STANDALONE GIVE GIFTS HANDLER
+-- ==========================================
+task.spawn(function()
+    print("[GiveGifts] Standalone gift handler started.")
+    
+    while true do
+        if getgenv().GIVE_GIFTS_ENABLED then
+            print("[GiveGifts] Starting 16-house sweep...")
+            isDoingPriorityTask = true -- Lock priority so hatcher doesn't interfere during the sweep
+            
+            local christmasFolder = Workspace:FindFirstChild("Christmas26")
+            local giveGiftsFolder = christmasFolder and christmasFolder:FindFirstChild("GiveGifts")
+
+            if giveGiftsFolder then
+                for i = 1, 16 do
+                    if not getgenv().GIVE_GIFTS_ENABLED then break end
+
+                    local houseNum = tostring(i)
+                    local houseModel = giveGiftsFolder:FindFirstChild(houseNum)
+                    
+                    if houseModel then
+                        local activation = houseModel:FindFirstChild("Activation")
+                        local rootPart = activation and activation:FindFirstChild("Root")
+
+                        if rootPart and rootPart:IsA("BasePart") then
+                            local char = LocalPlayer.Character
+                            local root = char and char:FindFirstChild("HumanoidRootPart")
+                            
+                            if root then
+                                root.CFrame = rootPart.CFrame + Vector3.new(0, 3, 0)
+                                task.wait(getgenv().CLAIM_DELAY)
+                                
+                                for spam = 1, getgenv().SPAM_COUNT do
+                                    if not getgenv().GIVE_GIFTS_ENABLED then break end
+                                    
+                                    pcall(function()
+                                        Remote:FireServer("GiveGifts", houseNum)
+                                    end)
+                                    
+                                    task.wait(getgenv().SPAM_DELAY)
+                                end
+                            end
+                        end
+                    end
+                end
+                print("[GiveGifts] Sweep complete! Hatching at egg for 10 seconds...")
+            else
+                warn("[GiveGifts] GiveGifts folder not found in Workspace.Christmas26!")
+            end
+            
+            -- Release priority lock and actively hatch at the egg for 10 seconds
+            isDoingPriorityTask = false
+            
+            local hatchWaitStart = tick()
+            while (tick() - hatchWaitStart) < 10 and getgenv().GIVE_GIFTS_ENABLED do
+                local currentEgg = getTargetEggName()
+                teleportToEgg(currentEgg)
+                
+                pcall(function()
+                    Remote:FireServer("HatchEgg", currentEgg)
+                end)
+                
+                task.wait(0.05)
+            end
+        else
+            isDoingPriorityTask = false
+            task.wait(1)
+        end
+    end
+end)
+
+-- ==========================================
+-- SHRINES 
+-- ==========================================
+task.spawn(function()
+    print("[Shrines] Standalone shrines handler started.")
+    
+    while true do
+        if getgenv().SHRINES_ENABLED then
+            -- Put your shrine Remote:FireServer calls here
+            Remote:InvokeServer("DonateToPermanentShrine")
+            Remote:FireServer("ClaimPermanentShrineBuff", HATCH_EGG_NAME)
+            Remote:InvokeServer("DonateToShrine", {
+    Level = 6,
+    Type = "Potion",
+    Name = "Tickets",
+    Amount = 500
+})
+Remote:FireServer("DonateToDreamerShrine", 1)
+            task.wait(3600) -- Adjust this delay to how often you want the shrine remotes to fire
+        else
+            task.wait(1)
+        end
+    end
+end)
+-- ==========================================
+-- GUILD CLAIM 
+-- ==========================================
+task.spawn(function()
+    print("[GUILDS] Claiming Rewards handler started.")
+    
+    while true do 
+        if getgenv().GUILDCLAIM_ENABLED then
+            for rewardIndex = 1, 45 do
+                -- Stop early if you toggle the setting off mid-loop
+                if not getgenv().GUILDCLAIM_ENABLED then break end
+                
+                pcall(function()
+                    Remote:FireServer("GuildClaimReward", "Guild", rewardIndex)
+                    task.wait(0.1)
+                    Remote:FireServer("GuildClaimReward", "Global", rewardIndex)
+                end)
+                
+                task.wait(0.5) -- Small delay so you don't get rate-limited by the server
+            end
+            
+            -- Wait 10 seconds before checking for new guild rewards again
+            task.wait(10)
+        else
+            task.wait(1)
+        end
+    end
+end)
+-- ==========================================
+-- SHOP XMAS 
+-- ==========================================
+task.spawn(function()
+    print("SHOPS")
+    
+    while true do 
+        if getgenv().XMASSHOP_ENABLED then
+            for shopIndex = 1, 16 do
+                -- Stop early if you toggle the setting off mid-loop
+                if not getgenv().XMASSHOP_ENABLED then break end
+                
+                pcall(function()
+                    Remote:FireServer("BuyShopItem", "xmasgift-shop", shopIndex, true)
+                    task.wait(0.1)
+                    Remote:FireServer("BuyShopItem", "xmas26-shop", shopIndex, true)
+                end)
+                
+                task.wait(0.5) -- Small delay so you don't get rate-limited by the server
+            end
+            
+            -- Wait 10 seconds before checking for new guild rewards again
+            task.wait(10)
+        else
+            task.wait(1)
+        end
+    end
+end)
+-- ==========================================
+-- XMAS UPGRADES 
+-- ==========================================
+task.spawn(function()
+    print("XMAS UPGRADES")
+    
+    while true do 
+        if getgenv().MASTERY_ENABLED then
+            
+                -- Stop early if you toggle the setting off mid-loop
+                if not getgenv().MASTERY_ENABLED then break end
+                
+                pcall(function()
+                    Remote:FireServer("BuyChristmas26Upgrade", "Luck")
+                    task.wait(0.1)
+                    Remote:FireServer("BuyChristmas26Upgrade", "SecretLuck")
+                    task.wait(0.1)
+                    Remote:FireServer("BuyChristmas26Upgrade", "InfinityLuck")
+                end)
+                
+                task.wait(0.5) -- Small delay so you don't get rate-limited by the server
+            
+            task.wait(10)
+        else
+            task.wait(1)
+        end
+    end
+end)
