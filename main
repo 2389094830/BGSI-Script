@@ -12,6 +12,13 @@ getgenv().MASTERY_ENABLED = true
 getgenv().XMASSHOP_ENABLED = true
 getgenv().WEBHOOK_ENABLED = true
 getgenv().WEBHOOK_URL = "https://discord.com/api/webhooks/1579242302302453891/QVH1cAaamIEGaFLxay6Z7pw5jfYfuKOiNdpc6WunM2L1kTYL_I5sWQqNGa5IgR2xpa-q"
+getgenv().FRAGMENTS_ENABLED = true
+getgenv().BOOSTBOARD = true
+getgenv().BOARDSELECT = "Infinity"
+getgenv().POTIONS_ENABLED = true
+getgenv().POTIONS_LIST = {
+    { Name = "Infinity Elixir", Tier = 1, Amount = 250 },
+}
 
 -- Auto Hatch Settings (Always active base behavior)
 getgenv().HATCH_EGG_NAME = "Santa Egg" -- Can be an egg name or "BOUNTY"
@@ -61,14 +68,6 @@ local function getTargetEggName()
     return target
 end
 
--- ==========================================
--- PET DATA & WEBHOOK CONFIGURATION
--- ==========================================
-getgenv().WEBHOOK_ENABLED = true
-getgenv().WEBHOOK_URL = "YOUR_DISCORD_WEBHOOK_URL_HERE"
-
-
-
 -- Safely grab the PetData module
 local success, PetData = pcall(function()
     return require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Data"):WaitForChild("Pets"))
@@ -93,7 +92,7 @@ local function sendWebhookEmbed(petName, variantName, assetId, isSecret)
                     ["url"] = "https://www.roblox.com/asset-thumbnail/image?assetId=" .. tostring(assetId:match("%d+")) .. "&width=420&height=420&format=png"
                 },
                 ["footer"] = {
-                    ["text"] = "Idle Automation | " .. os.date("%Y-%m-%d %H:%M:%S")
+                    ["text"] = "Pinecone BGSI " .. os.date("%Y-%m-%d %H:%M:%S")
                 }
             }
         }
@@ -506,11 +505,11 @@ task.spawn(function()
                 
                 pcall(function()
                     Remote:FireServer("GuildClaimReward", "Guild", rewardIndex)
-                    task.wait(0.1)
+                    task.wait(1)
                     Remote:FireServer("GuildClaimReward", "Global", rewardIndex)
                 end)
                 
-                task.wait(0.5) -- Small delay so you don't get rate-limited by the server
+                task.wait(2.5) -- Small delay so you don't get rate-limited by the server
             end
             
             -- Wait 10 seconds before checking for new guild rewards again
@@ -534,11 +533,11 @@ task.spawn(function()
                 
                 pcall(function()
                     Remote:FireServer("BuyShopItem", "xmasgift-shop", shopIndex, true)
-                    task.wait(0.1)
+                    task.wait(0.5)
                     Remote:FireServer("BuyShopItem", "xmas26-shop", shopIndex, true)
                 end)
                 
-                task.wait(0.5) -- Small delay so you don't get rate-limited by the server
+                task.wait(2.5) -- Small delay so you don't get rate-limited by the server
             end
             
             -- Wait 10 seconds before checking for new guild rewards again
@@ -562,13 +561,71 @@ task.spawn(function()
                 
                 pcall(function()
                     Remote:FireServer("BuyChristmas26Upgrade", "Luck")
-                    task.wait(0.1)
+                    task.wait(0.5)
                     Remote:FireServer("BuyChristmas26Upgrade", "SecretLuck")
-                    task.wait(0.1)
+                    task.wait(0.5)
                     Remote:FireServer("BuyChristmas26Upgrade", "InfinityLuck")
                 end)
                 
+                task.wait(2.5) -- Small delay so you don't get rate-limited by the server
+            
+            task.wait(10)
+        else
+            task.wait(1)
+        end
+    end
+end)
+-- ==========================================
+-- USE FRAGMENTS
+-- ==========================================
+task.spawn(function()
+    print("Fragments")
+    
+    while true do 
+        if getgenv().FRAGMENTS_ENABLED then
+            
+                -- Stop early if you toggle the setting off mid-loop
+                if not getgenv().FRAGMENTS_ENABLED then break end
+                
+                pcall(function()
+                    Remote:FireServer("UseFragment", "Rainbow", 1)
+                    task.wait(0.5)
+                    Remote:FireServer("UseFragment", "Purple", 1)
+                    task.wait(0.5)
+                    Remote:FireServer("UseFragment", "Blue", 1)
+                    task.wait(0.5)
+                    Remote:FireServer("UseFragment", "Green", 1)
+                end)
+                
                 task.wait(0.5) -- Small delay so you don't get rate-limited by the server
+            
+            task.wait(10)
+        else
+            task.wait(1)
+        end
+    end
+end)
+-- ==========================================
+-- USE POTIONS
+-- ==========================================
+task.spawn(function()
+    print("[Potions] Handler started.")
+    
+    while true do
+        if getgenv().POTIONS_ENABLED then
+            local potionList = getgenv().POTIONS_LIST
+            
+            if type(potionList) == "table" then
+                for _, potion in ipairs(potionList) do
+                    if not getgenv().POTIONS_ENABLED then break end
+                    
+                    pcall(function()
+                        Remote:FireServer("UsePotion", potion.Name, potion.Tier, potion.Amount)
+                    end)
+                    
+                    task.wait(0.5)
+                end
+            end
             
             task.wait(10)
         else
