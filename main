@@ -22,6 +22,7 @@ getgenv().AUTO_TELEPORT = true -- Teleport to the egg position
 -- ==========================================
 -- SERVICES & REMOTE
 -- ==========================================
+local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -61,13 +62,21 @@ local function getTargetEggName()
 end
 
 -- ==========================================
--- WEBHOOK CONFIGURATION & HELPER (Add to top)
+-- PET DATA & WEBHOOK CONFIGURATION
 -- ==========================================
+getgenv().WEBHOOK_ENABLED = true
+getgenv().WEBHOOK_URL = "YOUR_DISCORD_WEBHOOK_URL_HERE"
 
+
+
+-- Safely grab the PetData module
+local success, PetData = pcall(function()
+    return require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Data"):WaitForChild("Pets"))
+end)
 
 local _webhookCooldown = {}
 
-local function sendWebhookEmbed(petName, variantName, isSecret)
+local function sendWebhookEmbed(petName, variantName, assetId, isSecret)
     if not getgenv().WEBHOOK_ENABLED or getgenv().WEBHOOK_URL == "" then return end
     
     local requestFunc = http_request or syn and syn.request or request
@@ -78,8 +87,11 @@ local function sendWebhookEmbed(petName, variantName, isSecret)
         ["embeds"] = {
             {
                 ["title"] = "🎉 Secret Pet Hatched!",
-                ["description"] = string.format("@everyone Just hatched a **%s%s**!", variantName, petName),
+                ["description"] = string.format("Just hatched a **%s%s**!", variantName, petName),
                 ["color"] = 16766720, -- Gold/Yellow
+                ["thumbnail"] = {
+                    ["url"] = "https://www.roblox.com/asset-thumbnail/image?assetId=" .. tostring(assetId:match("%d+")) .. "&width=420&height=420&format=png"
+                },
                 ["footer"] = {
                     ["text"] = "Idle Automation | " .. os.date("%Y-%m-%d %H:%M:%S")
                 }
@@ -87,7 +99,6 @@ local function sendWebhookEmbed(petName, variantName, isSecret)
         }
     }
 
-    local HttpService = game:GetService("HttpService")
     pcall(function()
         requestFunc({
             Url = getgenv().WEBHOOK_URL,
@@ -112,21 +123,43 @@ do
     if ok and HM and type(HM.Play) == "function" then
         local orig = HM.Play
         pcall(hookfunction, HM.Play, newcclosure(function(self, data)
-            -- 1. Check for pet hatches and trigger webhook if enabled
-            if data and data.Pets and getgenv().WEBHOOK_ENABLED then
+            if data and data.Pets and getgenv().WEBHOOK_ENABLED and success and PetData then
                 for _, pe in ipairs(data.Pets) do
                     local pet = pe and pe.Pet
                     if pet and pet.Name then
-                        -- Check PetData if it exists in your environment, or just notify on any secret/high tier
-                        local pd = rawget(getgenv(), "PetData") and PetData[pet.Name]
-                        -- If PetData isn't global, you can adjust this condition to fit your game's data structure
-                        if not pd or pd.Rarity == "Secret" then 
+                        local petInfo = PetData[pet.Name]
+                        
+                        -- Check if pet exists in PetData and is strictly a "Secret"
+                        if petInfo and petInfo.Rarity == "Secret" then
                             local now = tick()
                             if now - (_webhookCooldown[pet.Name] or 0) > 10 then
                                 _webhookCooldown[pet.Name] = now
+                                
                                 task.spawn(function()
-                                    local v = (pet.Mythic and "Mythic " or "") .. (pet.Shiny and "Shiny " or "") .. (pet.XL and "XL " or "")
-                                    sendWebhookEmbed(pet.Name, v, true)
+                                    -- Determine variant name and asset index based on your rules:
+                                    -- 1 = Regular, 2 = Shiny, 3 = Mythic, 4 = Shiny Mythic (Shiny XL uses Shiny asset)
+                                    local assetIndex = 1
+                                    local variantText = ""
+                                    
+                                    if pet.Shiny and pet.Mythic then
+                                        assetIndex = 4
+                                        variantText = "Shiny Mythic "
+                                    elseif pet.Mythic then
+                                        assetIndex = 3
+                                        variantText = "Mythic "
+                                    elseif pet.Shiny then
+                                        assetIndex = 2
+                                        variantText = "Shiny "
+                                    end
+                                    
+                                    if pet.XL then
+                                        variantText = "XL " .. variantText
+                                    end
+                                    
+                                    -- Grab the asset ID from the pet's data table array
+                                    local assetId = petInfo[assetIndex] or petInfo[1]
+                                    
+                                    sendWebhookEmbed(pet.Name, variantText, assetId, true)
                                 end)
                             end
                         end
@@ -134,12 +167,12 @@ do
                 end
             end
             
-            -- 2. Skip animation if enabled
+            -- Skip animation if enabled
             if getgenv().SKIP_ANIMATION then return end
             
             return orig(self, data)
         end))
-        print("[Init] Hatch animation & webhook hook successfully loaded!")
+        print("[Init] Secret-only hatch animation & image webhook hook loaded!")
     end
 end
 
