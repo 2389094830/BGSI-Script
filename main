@@ -1,23 +1,27 @@
--- ==========================================
--- COMBINED CONFIGURATION
--- ==========================================
--- Give Gifts Settings (Side feature)
 getgenv().GIVE_GIFTS_ENABLED = true -- Set to false when the house event is gone
-getgenv().CLAIM_DELAY = 0.4 -- Delay after teleporting before spamming
-getgenv().SPAM_COUNT = 25    -- Number of times to fire the remote per house
-getgenv().SPAM_DELAY = 0.05 -- Delay between each remote fire
+getgenv().CLAIM_DELAY = 0.01 -- Delay after teleporting before spamming
+getgenv().SPAM_COUNT = 12    -- Number of times to fire the remote per house
+getgenv().SPAM_DELAY = 0.025 -- Delay between each remote fire
 getgenv().SHRINES_ENABLED = true
-getgenv().GUILDCLAIM_ENABLED = true
+getgenv().GUILDCLAIM_ENABLED = false
 getgenv().MASTERY_ENABLED = true
 getgenv().XMASSHOP_ENABLED = true
 getgenv().WEBHOOK_ENABLED = true
 getgenv().WEBHOOK_URL = "https://discord.com/api/webhooks/1579242302302453891/QVH1cAaamIEGaFLxay6Z7pw5jfYfuKOiNdpc6WunM2L1kTYL_I5sWQqNGa5IgR2xpa-q"
 getgenv().FRAGMENTS_ENABLED = true
-getgenv().BOOSTBOARD = true
+getgenv().BOOSTBOARD = false
 getgenv().BOARDSELECT = "Infinity"
 getgenv().POTIONS_ENABLED = true
 getgenv().POTIONS_LIST = {
     { Name = "Infinity Elixir", Tier = 1, Amount = 250 },
+    { Name = "Ultra Infinity Elixir", Tier = 1, Amount = 250 },
+    { Name = "Egg Elixir", Tier = 1, Amount = 250 },
+    { Name = "Lucky", Tier = 7, Amount = 250 },
+    { Name = "Speed", Tier = 7, Amount = 250 },
+    { Name = "Mythic", Tier = 7, Amount = 250 },
+    { Name = "Aurora Elixir", Tier = 4, Amount = 250 },
+    { Name = "Aurora Infinity Elixir", Tier = 1, Amount = 250 },
+    
 }
 
 -- Auto Hatch Settings (Always active base behavior)
@@ -33,7 +37,6 @@ local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local isDoingPriorityTask = false
 local LocalPlayer = Players.LocalPlayer
 
 local remoteSuccess, Remote = pcall(function()
@@ -289,129 +292,27 @@ local function teleportToEgg(eggName)
     end
 end
 
+
 -- ==========================================
--- 1. STANDALONE AUTO HATCH HANDLER
+-- 1. EVENT: GIVE GIFTS (HOUSES) HANDLER
 -- ==========================================
-local VirtualInputManager = game:GetService("VirtualInputManager")
+local sessionId = tick()
+getgenv().GIFT_SESSION_ID = sessionId
 
 task.spawn(function()
-    print("[AutoHatch] Standalone hatching handler started.")
+    print("[Houses] Event handler started.")
     
-    while true do
-        -- Only run hatching/teleporting if we are NOT currently busy with a priority task
-        if not isDoingPriorityTask and getgenv().AUTO_HATCH_ENABLED then
-            local currentEgg = getTargetEggName()
-            teleportToEgg(currentEgg)
-            
-            pcall(function()
-                Remote:FireServer("HatchEgg", HATCH_EGG_NAME, 12)
-            end)
-            
-            -- Spam E and R keys
-            pcall(function()                
-                VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.R, false, game)
-                task.wait(0.01)
-                VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.R, false, game)
-            end)
-        end
-        
-        task.wait(0.25) -- Continuous spam delay for hatching and keys
-    end
-end)
-
--- ==========================================
--- 2. MODULAR PRIORITY TASK MANAGER
--- ==========================================
-local function runPriorityTasks()
-    -- Priority 1: Give Gifts Sweep
-    if getgenv().GIVE_GIFTS_ENABLED then
-        print("[Priority] GiveGifts task started. Pausing hatching...")
-        isDoingPriorityTask = true
-        
-        local christmasFolder = Workspace:FindFirstChild("Christmas26")
-        local giveGiftsFolder = christmasFolder and christmasFolder:FindFirstChild("GiveGifts")
-
-        if giveGiftsFolder then
-            for i = 1, 16 do
-                if not getgenv().GIVE_GIFTS_ENABLED then break end
-
-                local houseNum = tostring(i)
-                local houseModel = giveGiftsFolder:FindFirstChild(houseNum)
-                
-                if houseModel then
-                    local activation = houseModel:FindFirstChild("Activation")
-                    local rootPart = activation and activation:FindFirstChild("Root")
-
-                    if rootPart and rootPart:IsA("BasePart") then
-                        local char = LocalPlayer.Character
-                        local root = char and char:FindFirstChild("HumanoidRootPart")
-                        
-                        if root then
-                            root.CFrame = rootPart.CFrame + Vector3.new(0, 3, 0)
-                            task.wait(getgenv().CLAIM_DELAY)
-                            
-                            for spam = 1, getgenv().SPAM_COUNT do
-                                if not getgenv().GIVE_GIFTS_ENABLED then break end
-                                
-                                pcall(function()
-                                    Remote:FireServer("GiveGifts", houseNum)
-                                end)
-                                
-                                task.wait(getgenv().SPAM_DELAY)
-                            end
-                        end
-                    end
-                end
-            end
-            print("[Priority] GiveGifts sweep complete.")
-        else
-            warn("[GiveGifts] GiveGifts folder not found in Workspace.Christmas26!")
-        end
-        
-        isDoingPriorityTask = false
-    end
-
-    -- ==========================================
-    -- FUTURE EXPANSION SLOT (E.g., Quests)
-    -- ==========================================
-    -- if getgenv().QUESTS_ENABLED then
-    --     isDoingPriorityTask = true
-    --     -- runYourQuestFunctionHere()
-    --     isDoingPriorityTask = false
-    -- end
-end
-
--- Priority Controller Loop
-task.spawn(function()
-    print("[PriorityManager] Started.")
-    while true do
-        -- If any priority system is enabled, execute them in order of importance
-        if getgenv().GIVE_GIFTS_ENABLED --[[ or getgenv().QUESTS_ENABLED ]] then
-            runPriorityTasks()
-        end
-        
-        -- Check again after a short delay before restarting the priority cycle
-        task.wait(2)
-    end
-end)
-
--- ==========================================
--- 2. STANDALONE GIVE GIFTS HANDLER
--- ==========================================
-task.spawn(function()
-    print("[GiveGifts] Standalone gift handler started.")
-    
-    while true do
+    while getgenv().GIFT_SESSION_ID == sessionId do
         if getgenv().GIVE_GIFTS_ENABLED then
-            print("[GiveGifts] Starting 16-house sweep...")
-            isDoingPriorityTask = true -- Lock priority so hatcher doesn't interfere during the sweep
+            activeTask = "Houses"
+            print("[Houses] Starting 16-house sweep...")
             
             local christmasFolder = Workspace:FindFirstChild("Christmas26")
             local giveGiftsFolder = christmasFolder and christmasFolder:FindFirstChild("GiveGifts")
 
             if giveGiftsFolder then
                 for i = 1, 16 do
-                    if not getgenv().GIVE_GIFTS_ENABLED then break end
+                    if not getgenv().GIVE_GIFTS_ENABLED or getgenv().GIFT_SESSION_ID ~= sessionId then break end
 
                     local houseNum = tostring(i)
                     local houseModel = giveGiftsFolder:FindFirstChild(houseNum)
@@ -426,44 +327,66 @@ task.spawn(function()
                             
                             if root then
                                 root.CFrame = rootPart.CFrame + Vector3.new(0, 3, 0)
-                                task.wait(getgenv().CLAIM_DELAY)
+                                task.wait(getgenv().CLAIM_DELAY or 0.1)
                                 
-                                for spam = 1, getgenv().SPAM_COUNT do
+                                for spam = 1, (getgenv().SPAM_COUNT or 1) do
                                     if not getgenv().GIVE_GIFTS_ENABLED then break end
                                     
                                     pcall(function()
                                         Remote:FireServer("GiveGifts", houseNum)
                                     end)
                                     
-                                    task.wait(getgenv().SPAM_DELAY)
+                                    task.wait(getgenv().SPAM_DELAY or 0.05)
                                 end
                             end
                         end
                     end
                 end
-                print("[GiveGifts] Sweep complete! Hatching at egg for 10 seconds...")
+                print("[Houses] Sweep complete! Returning to egg for 12s...")
             else
-                warn("[GiveGifts] GiveGifts folder not found in Workspace.Christmas26!")
+                warn("[Houses] GiveGifts folder not found!")
             end
             
-            -- Release priority lock and actively hatch at the egg for 10 seconds
-            isDoingPriorityTask = false
+            -- Return to egg and release priority for 12 seconds
+            pcall(function()
+                teleportToEgg(getTargetEggName())
+            end)
             
-            local hatchWaitStart = tick()
-            while (tick() - hatchWaitStart) < 10 and getgenv().GIVE_GIFTS_ENABLED do
-                local currentEgg = getTargetEggName()
-                teleportToEgg(currentEgg)
-                
-                pcall(function()
-                    Remote:FireServer("HatchEgg", currentEgg)
-                end)
-                
-                task.wait(0.05)
+            activeTask = "None"
+            
+            for _ = 1, 24 do
+                if not getgenv().GIVE_GIFTS_ENABLED or getgenv().GIFT_SESSION_ID ~= sessionId then break end
+                task.wait(0.5)
             end
         else
-            isDoingPriorityTask = false
+            if activeTask == "Houses" then activeTask = "None" end
             task.wait(1)
         end
+    end
+end)
+
+-- ==========================================
+-- 3. AUTO HATCH HANDLER (DEFAULT PRIORITY)
+-- ==========================================
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+task.spawn(function()
+    print("[AutoHatch] Handler started.")
+    
+    while true do
+        if activeTask == "None" and getgenv().AUTO_HATCH_ENABLED then
+            pcall(function()
+                Remote:FireServer("HatchEgg", HATCH_EGG_NAME, 12)
+            end)
+            
+            pcall(function()                
+                VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.R, false, game)
+                task.wait(0.01)
+                VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.R, false, game)
+            end)
+        end
+        
+        task.wait(0.25)
     end
 end)
 
@@ -482,7 +405,7 @@ task.spawn(function()
     Level = 6,
     Type = "Potion",
     Name = "Tickets",
-    Amount = 500
+    Amount = 40
 })
 Remote:FireServer("DonateToDreamerShrine", 1)
             task.wait(3600) -- Adjust this delay to how often you want the shrine remotes to fire
