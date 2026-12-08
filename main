@@ -35,7 +35,7 @@ getgenv().REBIRTH_SELECTED_PETS = getgenv().REBIRTH_SELECTED_PETS or {
     "The Overlord",
     "King Doggy",
 }
-
+getgenv().PICKUPS = true
 -- Auto Hatch Settings (Always active base behavior)
 getgenv().HATCH_EGG_NAME = "Santa Egg" -- Can be an egg name or "BOUNTY"
 getgenv().AUTO_HATCH_ENABLED = true
@@ -909,4 +909,22 @@ task.spawn(function()
 	end
 end)
 
--- PICKUPS
+-- ==========================================
+-- PICKUP RADIUS TOGGLE (LOCAL MODULE ONLY)
+-- ==========================================
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Constants = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Constants"))
+local originalPickupRadius = Constants.DefaultPickupRadius
+
+getgenv().PICKUPS = getgenv().PICKUPS or false
+
+task.spawn(function()
+	print("[Pickup Radius] Handler started.")
+	while true do
+		local targetRadius = getgenv().PICKUPS and math.huge or originalPickupRadius
+		if Constants.DefaultPickupRadius ~= targetRadius then
+			Constants.DefaultPickupRadius = targetRadius
+		end
+		task.wait(1)
+	end
+end)
