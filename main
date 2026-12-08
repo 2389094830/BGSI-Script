@@ -1,9 +1,13 @@
+-- ==========================================
+-- COMBINED CONFIGURATION
+-- ==========================================
+-- Give Gifts Settings (Side feature)
 getgenv().GIVE_GIFTS_ENABLED = true -- Set to false when the house event is gone
 getgenv().CLAIM_DELAY = 0.01 -- Delay after teleporting before spamming
-getgenv().SPAM_COUNT = 12    -- Number of times to fire the remote per house
+getgenv().SPAM_COUNT = 10    -- Number of times to fire the remote per house
 getgenv().SPAM_DELAY = 0.025 -- Delay between each remote fire
 getgenv().SHRINES_ENABLED = true
-getgenv().GUILDCLAIM_ENABLED = false
+getgenv().GUILDCLAIM_ENABLED = true
 getgenv().MASTERY_ENABLED = true
 getgenv().XMASSHOP_ENABLED = true
 getgenv().WEBHOOK_ENABLED = true
@@ -21,7 +25,15 @@ getgenv().POTIONS_LIST = {
     { Name = "Mythic", Tier = 7, Amount = 250 },
     { Name = "Aurora Elixir", Tier = 4, Amount = 250 },
     { Name = "Aurora Infinity Elixir", Tier = 1, Amount = 250 },
+    { Name = "Star Elixir", Tier = 1, Amount = 250 },
     
+}
+
+getgenv().REBIRTH_SELECTED_PETS = getgenv().REBIRTH_SELECTED_PETS or {
+    "Santa Marshmallow",
+    "Classic Overlord",
+    "The Overlord",
+    "King Doggy",
 }
 
 -- Auto Hatch Settings (Always active base behavior)
@@ -66,39 +78,81 @@ local function getTargetEggName()
             end
         end
         warn("[AutoHatch] Failed to resolve bounty egg automatically, falling back to 'Basic Egg'.")
-        return "Basic Egg"
+        return "Infinity Egg"
     end
     return target
 end
 
 -- Safely grab the PetData module
-local success, PetData = pcall(function()
+local _success, PetData = pcall(function()
     return require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Data"):WaitForChild("Pets"))
 end)
 
-local _webhookCooldown = {}
+local function slugifyPetName(name)
+    local slug = tostring(name or ""):lower()
+    slug = slug:gsub("[^%w]+", "-")
+    slug = slug:gsub("^%-+", ""):gsub("%-+$", "")
+    return slug
+end
 
-local function sendWebhookEmbed(petName, variantName, assetId, isSecret)
-    if not getgenv().WEBHOOK_ENABLED or getgenv().WEBHOOK_URL == "" then return end
-    
-    local requestFunc = http_request or syn and syn.request or request
+local function _getPetCdnUrl(petObj)
+    if type(petObj) ~= "table" then return nil end
+
+    local parts = {}
+    if petObj.Shiny == true then
+        table.insert(parts, "shiny")
+    end
+    if petObj.Mythic == true then
+        table.insert(parts, "mythic")
+    end
+    if petObj.XL == true then
+        table.insert(parts, "xl")
+    end
+
+    local petSlug = slugifyPetName(petObj.Name)
+    if petSlug ~= "" then
+        table.insert(parts, petSlug)
+    end
+
+    if #parts == 0 then return nil end
+    return "https://cdn.demand.gg/i/bgsi/pets/" .. table.concat(parts, "-") .. "/256.webp"
+end
+
+
+local function sendWebhookEmbed(petName, variantName, thumbnailUrl, isSecret)
+    if not getgenv().WEBHOOK_ENABLED or not getgenv().WEBHOOK_URL or getgenv().WEBHOOK_URL == "" then return end
+
+    local requestFunc = http_request or (syn and syn.request) or request
     if not requestFunc then return end
+
+    local localPlayer = Players.LocalPlayer
+    local username = localPlayer and localPlayer.Name or "Unknown"
+
+    local embed = {
+        ["title"] = "🎉 Secret Pet Hatched!",
+        ["description"] = string.format("Just hatched a **%s%s**!", variantName or "", tostring(petName or "Unknown")),
+        ["color"] = 16766720, -- Gold/Yellow
+        ["fields"] = {
+            {
+                ["name"] = "Player",
+                ["value"] = "`" .. username .. "`",
+                ["inline"] = true
+            }
+        },
+        ["footer"] = {
+            ["text"] = "Pinecone BGSI " .. os.date("%Y-%m-%d %H:%M:%S")
+        }
+    }
+
+    if type(thumbnailUrl) == "string" and thumbnailUrl ~= "" then
+        embed["thumbnail"] = {
+            ["url"] = thumbnailUrl
+        }
+    end
 
     local data = {
         ["content"] = "",
-        ["embeds"] = {
-            {
-                ["title"] = "🎉 Secret Pet Hatched!",
-                ["description"] = string.format("Just hatched a **%s%s**!", variantName, petName),
-                ["color"] = 16766720, -- Gold/Yellow
-                ["thumbnail"] = {
-                    ["url"] = "https://www.roblox.com/asset-thumbnail/image?assetId=" .. tostring(assetId:match("%d+")) .. "&width=420&height=420&format=png"
-                },
-                ["footer"] = {
-                    ["text"] = "Pinecone BGSI " .. os.date("%Y-%m-%d %H:%M:%S")
-                }
-            }
-        }
+        ["embeds"] = { embed }
     }
 
     pcall(function()
@@ -112,72 +166,108 @@ local function sendWebhookEmbed(petName, variantName, assetId, isSecret)
         })
     end)
 end
+-- ==========================================
+-- ANIMATION & WEBHOOK HOOK (FRESH, NO COOLDOWN)
+-- ==========================================
+local function resolvePetRarity(entry)
+    if type(entry) ~= "table" then return nil end
+    return entry.Rarity
+        or entry.rarity
+        or (type(entry.Data) == "table" and (entry.Data.Rarity or entry.Data.rarity))
+end
 
--- ==========================================
--- ANIMATION & WEBHOOK HOOK
--- ==========================================
+local function resolvePetIcon(entry, index)
+    if type(entry) ~= "table" then return nil end
+
+    local iconList = entry.Images or entry.Image or entry.Icons or entry.Icon
+    if type(iconList) == "table" then
+        return iconList[index] or iconList[1]
+    end
+
+    return entry[index]
+        or entry["Image" .. tostring(index)]
+        or entry["Icon" .. tostring(index)]
+        or iconList
+        or entry[1]
+end
+
+local function normalizeAsset(raw)
+    if raw == nil then return nil end
+    if type(raw) == "number" then
+        return "rbxassetid://" .. tostring(raw)
+    end
+    local s = tostring(raw)
+    if s:match("^rbxassetid://") then return s end
+    if s:match("^%d+$") then return "rbxassetid://" .. s end
+    return s
+end
+
 do
-    local ok, HM = pcall(function()
-        return require(ReplicatedStorage:WaitForChild("Client", 10)
-            :WaitForChild("Effects", 10):WaitForChild("HatchEgg", 10))
+    local rs = game:GetService("ReplicatedStorage")
+    local ok, hatchMod = pcall(function()
+        local client = rs:WaitForChild("Client", 10)
+        local effects = client and client:WaitForChild("Effects", 10)
+        local mod = effects and effects:WaitForChild("HatchEgg", 10)
+        return mod and require(mod)
     end)
-    
-    if ok and HM and type(HM.Play) == "function" then
-        local orig = HM.Play
-        pcall(hookfunction, HM.Play, newcclosure(function(self, data)
-            if data and data.Pets and getgenv().WEBHOOK_ENABLED and success and PetData then
-                for _, pe in ipairs(data.Pets) do
-                    local pet = pe and pe.Pet
-                    if pet and pet.Name then
-                        local petInfo = PetData[pet.Name]
-                        
-                        -- Check if pet exists in PetData and is strictly a "Secret"
-                        if petInfo and petInfo.Rarity == "Secret" then
-                            local now = tick()
-                            if now - (_webhookCooldown[pet.Name] or 0) > 10 then
-                                _webhookCooldown[pet.Name] = now
-                                
-                                task.spawn(function()
-                                    -- Determine variant name and asset index based on your rules:
-                                    -- 1 = Regular, 2 = Shiny, 3 = Mythic, 4 = Shiny Mythic (Shiny XL uses Shiny asset)
-                                    local assetIndex = 1
-                                    local variantText = ""
-                                    
-                                    if pet.Shiny and pet.Mythic then
-                                        assetIndex = 4
-                                        variantText = "Shiny Mythic "
-                                    elseif pet.Mythic then
-                                        assetIndex = 3
-                                        variantText = "Mythic "
-                                    elseif pet.Shiny then
-                                        assetIndex = 2
-                                        variantText = "Shiny "
-                                    end
-                                    
-                                    if pet.XL then
-                                        variantText = "XL " .. variantText
-                                    end
-                                    
-                                    -- Grab the asset ID from the pet's data table array
-                                    local assetId = petInfo[assetIndex] or petInfo[1]
-                                    
-                                    sendWebhookEmbed(pet.Name, variantText, assetId, true)
-                                end)
+
+    if ok and type(hatchMod) == "table" and type(hatchMod.Play) == "function" then
+        local origFn = hatchMod.Play
+
+        pcall(hookfunction, hatchMod.Play, newcclosure(function(selfArg, hatchPayload)
+            if getgenv().WEBHOOK_ENABLED and PetData and type(hatchPayload) == "table" and type(hatchPayload.Pets) == "table" then
+                for _, item in ipairs(hatchPayload.Pets) do
+                    local petObj = (type(item) == "table" and item.Pet) or item
+                    if type(petObj) == "table" and petObj.Name then
+                        local petEntry = PetData[petObj.Name]
+                        local rarity = resolvePetRarity(petEntry)
+
+                        if petEntry and rarity == "Secret" then
+                            local shiny = petObj.Shiny == true
+                            local mythic = petObj.Mythic == true
+                            local xl = petObj.XL == true
+
+                            -- 1 = Normal / XL, 2 = Shiny / Shiny XL, 3 = Mythic / Mythic XL, 4 = Shiny Mythic / Shiny Mythic XL
+                            local iconIdx = 1
+                            local prefix = ""
+
+                            if shiny and mythic then
+                                iconIdx = 4
+                                prefix = "Shiny Mythic "
+                            elseif mythic then
+                                iconIdx = 3
+                                prefix = "Mythic "
+                            elseif shiny then
+                                iconIdx = 2
+                                prefix = "Shiny "
                             end
+
+                            if xl then
+                                prefix = "XL " .. prefix
+                            end
+
+                            local iconId = normalizeAsset(resolvePetIcon(petEntry, iconIdx))
+
+                            task.spawn(function()
+                                sendWebhookEmbed(petObj.Name, prefix, iconId, true)
+                            end)
                         end
                     end
                 end
             end
-            
-            -- Skip animation if enabled
-            if getgenv().SKIP_ANIMATION then return end
-            
-            return orig(self, data)
+
+            if getgenv().SKIP_ANIMATION then
+                return nil
+            end
+
+            return origFn(selfArg, hatchPayload)
         end))
-        print("[Init] Secret-only hatch animation & image webhook hook loaded!")
+
+        print("[Init] Fresh Secret-only hatch webhook hook loaded (no cooldown).")
+    else
+        warn("[Init] Could not hook HatchEgg.Play:", tostring(hatchMod))
     end
 end
-
 -- ==========================================
 -- EGG FINDER DO NOT EDIT
 -- ==========================================
@@ -372,20 +462,37 @@ local VirtualInputManager = game:GetService("VirtualInputManager")
 
 task.spawn(function()
     print("[AutoHatch] Handler started.")
-    
+
     while true do
-        if activeTask == "None" and getgenv().AUTO_HATCH_ENABLED then
+        local isIdle = (activeTask == nil or activeTask == "None")
+        if isIdle and getgenv().AUTO_HATCH_ENABLED then
+            local eggName = getTargetEggName()
+            local eggData = eggName and eggList[eggName]
+
+            if eggData then
+                local char = LocalPlayer.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                if hrp then
+                    local targetPos = Vector3.new(eggData.X, eggData.Y, eggData.Z)
+                    if (hrp.Position - targetPos).Magnitude > 12 then
+                        hrp.Anchored = false
+                        hrp.AssemblyLinearVelocity = Vector3.zero
+                        hrp.CFrame = CFrame.new(targetPos)
+                    end
+                end
+            end
+
             pcall(function()
-                Remote:FireServer("HatchEgg", HATCH_EGG_NAME, 12)
+                Remote:FireServer("HatchEgg", eggName or HATCH_EGG_NAME, 12)
             end)
-            
-            pcall(function()                
+
+            pcall(function()
                 VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.R, false, game)
                 task.wait(0.01)
                 VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.R, false, game)
             end)
         end
-        
+
         task.wait(0.25)
     end
 end)
@@ -556,3 +663,250 @@ task.spawn(function()
         end
     end
 end)
+print("REACHED 800")
+-- ==========================================
+-- REBIRTH MACHINE HANDLER (FULL REWRITE)
+-- ==========================================
+
+getgenv().AUTO_REBIRTH_ENABLED = getgenv().AUTO_REBIRTH_ENABLED == nil and true or getgenv().AUTO_REBIRTH_ENABLED
+getgenv().REBIRTH_SELECTED_PETS = getgenv().REBIRTH_SELECTED_PETS or {
+	"Santa Marshmallow",
+	"Classic Overlord",
+	"The Overlord",
+	"King Doggy",
+}
+
+local VARIANT_PRIORITY = {
+	"SHINY_MYTHIC",
+	"MYTHIC",
+	"SHINY",
+	"NORMAL",
+}
+
+local localDataService = nil
+local function resolveLocalData()
+	if localDataService then
+		return localDataService
+	end
+
+	local ok, mod = pcall(function()
+		local clientFolder = ReplicatedStorage:WaitForChild("Client", 3)
+		local framework = clientFolder and clientFolder:WaitForChild("Framework", 3)
+		local services = framework and framework:WaitForChild("Services", 3)
+		local ldMod = services and services:FindFirstChild("LocalData")
+		return ldMod and require(ldMod) or nil
+	end)
+
+	if ok and type(mod) == "table" and type(mod.Get) == "function" then
+		localDataService = mod
+		return localDataService
+	end
+
+	return nil
+end
+
+local function buildSelectedPetSet()
+	local allowed = {}
+	local list = getgenv().REBIRTH_SELECTED_PETS
+
+	if type(list) == "table" then
+		for k, v in pairs(list) do
+			if type(k) == "string" and v == true then
+				allowed[k] = true
+			elseif type(v) == "string" and v ~= "" then
+				allowed[v] = true
+			end
+		end
+	end
+
+	return next(allowed) ~= nil and allowed or nil
+end
+
+local function getEquippedIdSet(data)
+	local equipped = {}
+	if type(data) ~= "table" then
+		return equipped
+	end
+
+	if type(data.Teams) == "table" and data.TeamEquipped and type(data.Teams[data.TeamEquipped]) == "table" then
+		local teamPets = data.Teams[data.TeamEquipped].Pets
+		if type(teamPets) == "table" then
+			for _, id in ipairs(teamPets) do
+				equipped[id] = true
+			end
+		end
+	end
+
+	if type(data.EquippedPets) == "table" then
+		for _, id in ipairs(data.EquippedPets) do
+			equipped[id] = true
+		end
+	end
+
+	return equipped
+end
+
+local function isSecretEligibleForRebirth(pet)
+	if type(pet) ~= "table" or type(pet.Id) ~= "string" or pet.Id == "" or type(pet.Name) ~= "string" then
+		return false
+	end
+	if pet.Locked == true or pet.XL == true then
+		return false
+	end
+
+	local pd = PetData and PetData[pet.Name]
+	if not pd or pd.Rarity ~= "Secret" then
+		return false
+	end
+	if pd.Infinity or pd.Void or pd.AdminAbuse then
+		return false
+	end
+
+	return true
+end
+
+local function getPetVariantKey(pet)
+	if pet.Shiny and pet.Mythic then
+		return "SHINY_MYTHIC"
+	elseif pet.Mythic then
+		return "MYTHIC"
+	elseif pet.Shiny then
+		return "SHINY"
+	else
+		return "NORMAL"
+	end
+end
+
+local function formatVariantPrefix(petTbl)
+	if type(petTbl) ~= "table" then
+		return ""
+	end
+
+	local variant = ""
+	if petTbl.Shiny and petTbl.Mythic then
+		variant = "Shiny Mythic "
+	elseif petTbl.Mythic then
+		variant = "Mythic "
+	elseif petTbl.Shiny then
+		variant = "Shiny "
+	end
+
+	if petTbl.XL then
+		variant = "XL " .. variant
+	end
+
+	return variant
+end
+
+-- Returns 5 pets of the EXACT SAME variant and pet name in priority order:
+-- SHINY_MYTHIC -> MYTHIC -> SHINY -> NORMAL
+local function getRebirthBatch(selectedPets)
+	local ld = resolveLocalData()
+	if not ld then
+		return nil, nil, nil
+	end
+	if type(ld.IsReady) == "function" and not ld:IsReady() then
+		return nil, nil, nil
+	end
+
+	local data = ld:Get()
+	if not data or type(data.Pets) ~= "table" then
+		return nil, nil, data
+	end
+
+	local equippedIds = getEquippedIdSet(data)
+	local buckets = {}
+	for _, vKey in ipairs(VARIANT_PRIORITY) do
+		buckets[vKey] = {}
+	end
+
+	for _, pet in ipairs(data.Pets) do
+		if selectedPets[pet.Name] and not equippedIds[pet.Id] and isSecretEligibleForRebirth(pet) then
+			local vKey = getPetVariantKey(pet)
+			buckets[vKey][pet.Name] = buckets[vKey][pet.Name] or {}
+			table.insert(buckets[vKey][pet.Name], pet)
+		end
+	end
+
+	for _, vKey in ipairs(VARIANT_PRIORITY) do
+		for petName, list in pairs(buckets[vKey]) do
+			if #list >= 5 then
+				local batch = {}
+				for i = 1, 5 do
+					table.insert(batch, list[i])
+				end
+				return batch, petName, data
+			end
+		end
+	end
+
+	return nil, nil, data
+end
+
+local function invokeRebirthRemote(ids)
+	return pcall(function()
+		return Remote:InvokeServer("UseRebirthMachine", "RebirthMachine", ids)
+	end)
+end
+
+task.spawn(function()
+	print("[Rebirth] Handler started.")
+
+	while true do
+		local selectedPets = buildSelectedPetSet()
+
+		if getgenv().AUTO_REBIRTH_ENABLED and selectedPets then
+			local pets, matchedName, data = getRebirthBatch(selectedPets)
+
+			if pets then
+				local nextUse = data and data.NextRebirthMachineUse
+				local now = os.time()
+				if type(nextUse) == "number" and nextUse > now then
+					local waitTime = math.clamp(nextUse - now, 1, 15)
+					print(string.format("[Rebirth] Cooldown active (%ds remaining)", math.ceil(nextUse - now)))
+					task.wait(waitTime)
+					continue
+				end
+
+				local ids = {}
+				for _, p in ipairs(pets) do
+					table.insert(ids, p.Id)
+				end
+
+				local ok, result = invokeRebirthRemote(ids)
+
+				if ok and type(result) == "table" then
+	local outName = result.Name or matchedName or "Unknown"
+	local prefix = formatVariantPrefix(result)
+	print(string.format("[Rebirth] Got %s%s!", prefix, outName))
+
+    local petsTable = PetData or Pets
+	local pd = petsTable and petsTable[outName]
+	local isSecret = (pd and pd.Rarity == "Secret") or true -- fires for any rebirth result
+
+	if isSecret and type(sendWebhookEmbed) == "function" then
+		local cdnUrl = type(getPetCdnUrl) == "function" and getPetCdnUrl(result) or ""
+		task.spawn(function()
+			sendWebhookEmbed(outName, prefix, cdnUrl, true)
+		end)
+	else
+		warn("[Rebirth] Webhook skipped — sendWebhookEmbed not in scope yet")
+	end
+	    task.wait(2)
+				elseif ok and result == nil then
+					warn("[Rebirth] Server returned nil (likely cooldown or invalid state) — backing off 15s")
+					task.wait(15)
+				else
+					warn("[Rebirth] Invoke error:", tostring(result))
+					task.wait(2)
+				end
+			else
+				task.wait(2)
+			end
+		else
+			task.wait(1)
+		end
+	end
+end)
+
+-- PICKUPS
