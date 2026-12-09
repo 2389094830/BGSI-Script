@@ -2,7 +2,7 @@
 -- COMBINED CONFIGURATION
 -- ==========================================
 -- Give Gifts Settings (Side feature)
-getgenv().GIVE_GIFTS_ENABLED = false -- Set to false when the house event is gone
+getgenv().GIVE_GIFTS_ENABLED = true -- Set to false when the house event is gone
 getgenv().CLAIM_DELAY = 0.01 -- Delay after teleporting before spamming
 getgenv().SPAM_COUNT = 10    -- Number of times to fire the remote per house
 getgenv().SPAM_DELAY = 0.025 -- Delay between each remote fire
